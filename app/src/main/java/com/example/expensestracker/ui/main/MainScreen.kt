@@ -28,6 +28,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.ActivityResultLauncher
+import android.widget.Toast
+import android.content.ContentValues
+import android.content.Intent
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import com.example.expensestracker.data.Category
 import com.example.expensestracker.data.Transaction
 import com.example.expensestracker.data.Budget
@@ -491,6 +502,55 @@ fun DashboardTab(
     }
 }
 
+private fun exportReportToDownloadsAndShare(
+    context: Context,
+    transactions: List<Transaction>,
+    safLauncher: ActivityResultLauncher<String>
+) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val filename = "expenses_report_${System.currentTimeMillis()}.csv"
+        val contentValues = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+            put(MediaStore.MediaColumns.MIME_TYPE, "text/csv")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
+        if (uri != null) {
+            try {
+                resolver.openOutputStream(uri)?.use { outputStream ->
+                    val writer = outputStream.bufferedWriter()
+                    writer.write("ID,Date,Type,Category,Amount,Note\n")
+                    val csvDateFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+                    transactions.forEach { tx ->
+                        val dateStr = csvDateFormatter.format(Date(tx.date))
+                        val escapedNote = tx.note.replace("\"", "\"\"")
+                        writer.write("${tx.id},\"$dateStr\",\"${tx.type}\",\"${tx.category}\",${tx.amount},\"$escapedNote\"\n")
+                    }
+                    writer.flush()
+                }
+                Toast.makeText(context, "Saved to Downloads folder!", Toast.LENGTH_SHORT).show()
+
+                // Share intent
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/csv"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(shareIntent, "Share CSV Report"))
+            } catch (e: Exception) {
+                Toast.makeText(context, "Failed to save: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+            }
+        } else {
+            // Fallback to SAF picker
+            safLauncher.launch(filename)
+        }
+    } else {
+        // Fallback to SAF picker on older API levels
+        safLauncher.launch("expenses_report_${System.currentTimeMillis()}.csv")
+    }
+}
+
 // ── Tab 2: Ledger (Transactions list) ───────────────────────────────────────
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -503,9 +563,34 @@ fun LedgerTab(
     val categoryFilter by viewModel.categoryFilter.collectAsStateWithLifecycle()
     val typeFilter by viewModel.typeFilter.collectAsStateWithLifecycle()
     val transactions by viewModel.filteredTransactions.collectAsStateWithLifecycle()
+    val allTransactions by viewModel.allTransactions.collectAsStateWithLifecycle()
 
+    val context = LocalContext.current
     val currencyFormatter = remember { NumberFormat.getCurrencyInstance(Locale("en", "IN")) }
     val dateFormatter = remember { SimpleDateFormat("MMM dd, yyyy", Locale.getDefault()) }
+
+    val createDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { outputStream ->
+                    val writer = outputStream.bufferedWriter()
+                    writer.write("ID,Date,Type,Category,Amount,Note\n")
+                    val csvDateFormatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+                    allTransactions.forEach { tx ->
+                        val dateStr = csvDateFormatter.format(Date(tx.date))
+                        val escapedNote = tx.note.replace("\"", "\"\"")
+                        writer.write("${tx.id},\"$dateStr\",\"${tx.type}\",\"${tx.category}\",${tx.amount},\"$escapedNote\"\n")
+                    }
+                    writer.flush()
+                }
+                Toast.makeText(context, "Report exported successfully!", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Failed to export report: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -515,13 +600,30 @@ fun LedgerTab(
     ) {
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Title
-        Text(
-            text = "Ledger Book",
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
-        )
+        // Title and Download Button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Ledger Book",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            IconButton(
+                onClick = {
+                    exportReportToDownloadsAndShare(context, allTransactions, createDocumentLauncher)
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Download,
+                    contentDescription = "Download Report",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
 
         // Search Bar
         OutlinedTextField(
